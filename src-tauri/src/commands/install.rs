@@ -375,9 +375,8 @@ fn pty_command(git_path: &str, args: &[&str]) -> Command {
 }
 
 /// Quote an argument for the ConPTY command line. Anything beyond a plain set
-/// of characters is quoted, since the command may run through `cmd.exe /c`,
-/// where unquoted `&`, `(` and `)` (common in texture folder names) are
-/// operators. Paths never contain `"` on Windows.
+/// of characters is quoted so that spaces don't split it into several
+/// arguments. Paths never contain `"` on Windows.
 #[cfg(target_os = "windows")]
 fn quote_arg(arg: &str) -> String {
     let plain = !arg.is_empty()
@@ -403,7 +402,6 @@ fn run_git_with_pty(
     detect_stages: bool,
     percent_range: Option<(u32, u32)>,
 ) -> Result<(bool, String), String> {
-    use conpty::spawn;
     use std::io::Read as _;
 
     let working_dir_str = working_dir.to_string_lossy().to_string();
@@ -434,17 +432,18 @@ fn run_git_with_pty(
         v
     };
 
-    // Build command line - use cmd.exe /c wrapper when path has spaces
-    // ConPTY doesn't handle quoted executable paths correctly
-    let command_line = if git_path.contains(' ') {
-        format!("cmd.exe /c \"\"{}\" {}\"", git_path, full_args.join(" "))
-    } else {
-        format!("{} {}", git_path, full_args.join(" "))
-    };
+    // Start git directly rather than through conpty::spawn, which runs the
+    // command through `cmd /C`. cmd treats `&` as a command separator, and its
+    // quote handling (stripping the first and last quote of the line) can leave
+    // a quoted folder like "Texas A&M" outside quotes, splitting the command.
+    // Without cmd, the line only has to follow Windows argument quoting.
+    let command_line = format!("\"{}\" {}", git_path, full_args.join(" "));
+    let mut command = std::process::Command::new(format!("\"{}\"", git_path));
+    command.args(&full_args);
 
     // Spawn process using ConPTY (Windows Pseudo Console)
     // This makes git think it's connected to a real terminal
-    let mut proc = spawn(&command_line)
+    let mut proc = conpty::Process::spawn(command)
         .map_err(|e| format!("Failed to spawn process with ConPTY: {}", e))?;
 
     // Track the PID so we can kill it if the app closes
