@@ -1,4 +1,5 @@
 use super::chunking::{self, Chunk};
+use super::host_process::host_command;
 use super::power::KeepAwake;
 use crate::config::{
     CHUNK_MAX_ARG_CHARS, CHUNK_MAX_BLOBS, REPO_URL, SLUS_FOLDER, SPARSE_PATH, TEMP_DIR_NAME,
@@ -33,7 +34,7 @@ pub fn cleanup_processes() {
             #[cfg(not(target_os = "windows"))]
             {
                 // On Unix, kill the process group
-                let _ = Command::new("kill")
+                let _ = host_command("kill")
                     .args(["-9", &pid.to_string()])
                     .output();
             }
@@ -81,7 +82,7 @@ fn get_git_path() -> Result<String, String> {
         }
 
         // Fall back to system git
-        if Command::new("git").arg("--version").output().is_ok() {
+        if host_command("git").arg("--version").output().is_ok() {
             return Ok("git".to_string());
         }
 
@@ -106,7 +107,7 @@ fn get_git_path() -> Result<String, String> {
     #[cfg(not(target_os = "windows"))]
     {
         // On macOS/Linux, check for system git
-        if Command::new("git").arg("--version").output().is_ok() {
+        if host_command("git").arg("--version").output().is_ok() {
             return Ok("git".to_string());
         }
 
@@ -311,7 +312,7 @@ fn run_git_with_pty(
     {
         Ok(child) => (child, true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let child = Command::new(git_path)
+            let child = host_command(git_path)
                 .args(args)
                 .current_dir(working_dir)
                 .stdin(Stdio::null())
@@ -353,7 +354,7 @@ fn run_git_with_pty(
 /// arguments.
 #[cfg(target_os = "macos")]
 fn pty_command(git_path: &str, args: &[&str]) -> Command {
-    let mut cmd = Command::new("script");
+    let mut cmd = host_command("script");
     cmd.args(["-q", "/dev/null", git_path]).args(args);
     cmd
 }
@@ -369,7 +370,7 @@ fn pty_command(git_path: &str, args: &[&str]) -> Command {
         .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut cmd = Command::new("script");
+    let mut cmd = host_command("script");
     cmd.args(["-q", "-e", "-c", &line, "/dev/null"]).env("SHELL", "/bin/sh");
     cmd
 }
@@ -567,7 +568,7 @@ fn emit_progress(window: &Window, stage: &str, message: &str, percent: Option<u3
 
 /// Run git without a PTY and capture stdout. Ok only when git succeeds.
 fn git_capture(git_path: &str, working_dir: &PathBuf, args: &[&str]) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new(git_path);
+    let mut cmd = host_command(git_path);
     cmd.arg("-C").arg(working_dir).args(args);
     #[cfg(target_os = "windows")]
     {
