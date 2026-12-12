@@ -42,7 +42,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf squashfs-tools
 
       - name: Install frontend dependencies
         run: npm install
@@ -53,6 +53,57 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: ${{ matrix.args }}
+
+      # The AppImage uses the system's Mesa, which needs a libwayland-client at
+      # least as new as the one it was built with. Bundling the build machine's
+      # older copy leaves the window blank on newer distros. The bundler has no
+      # way to leave it out, so remove it and repack with the same launcher.
+      - name: Remove libwayland-client from the AppImage
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          appimages=("$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [ "${#appimages[@]}" -ne 1 ]; then
+            echo "::error::Expected one AppImage, found ${#appimages[@]}"
+            exit 1
+          fi
+          appimage="${appimages[0]}"
+          cd "$(mktemp -d)"
+          offset=$("$appimage" --appimage-offset)
+          compression=$(unsquashfs -s -o "$offset" "$appimage" | awk '/^Compression/ {print $2}')
+          "$appimage" --appimage-extract > /dev/null
+          rm -f squashfs-root/usr/lib/libwayland-client.so*
+          mksquashfs squashfs-root contents.squashfs -root-owned -noappend -comp "$compression" -quiet -no-progress
+          head -c "$offset" "$appimage" > repacked
+          cat contents.squashfs >> repacked
+          chmod +x repacked
+          mv repacked "$appimage"
+
+      - name: Check the AppImage doesn't bundle libwayland-client
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          appimages=("$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [ "${#appimages[@]}" -ne 1 ]; then
+            echo "::error::Expected one AppImage, found ${#appimages[@]}"
+            exit 1
+          fi
+          cd "$(mktemp -d)"
+          "${appimages[0]}" --appimage-extract > /dev/null
+          # Confirms the contents were extracted and are laid out as expected
+          if [ ! -e squashfs-root/usr/lib/libwebkit2gtk-4.1.so.0 ]; then
+            echo "::error::Could not find the bundled libraries in the AppImage"
+            exit 1
+          fi
+          found=$(find squashfs-root -name 'libwayland-client.so*')
+          if [ -n "$found" ]; then
+            echo "::error::AppImage bundles libwayland-client: $found"
+            exit 1
+          fi
 
       - name: Upload artifacts (macOS)
         if: matrix.platform == 'macos-latest'
