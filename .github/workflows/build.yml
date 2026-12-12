@@ -51,8 +51,37 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The AppImage uses the system's Mesa, which needs a libwayland-client
+          # at least as new as the one it was built with. Bundling the build
+          # machine's older copy leaves the window blank on newer distros.
+          # Only read by linuxdeploy, so it has no effect on other platforms.
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: libwayland-client.so.0
         with:
           args: ${{ matrix.args }}
+
+      - name: Check the AppImage doesn't bundle libwayland-client
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          appimages=("$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [ "${#appimages[@]}" -ne 1 ]; then
+            echo "::error::Expected one AppImage, found ${#appimages[@]}"
+            exit 1
+          fi
+          cd "$(mktemp -d)"
+          "${appimages[0]}" --appimage-extract > /dev/null
+          # Confirms the contents were extracted and are laid out as expected
+          if [ ! -e squashfs-root/usr/lib/libwebkit2gtk-4.1.so.0 ]; then
+            echo "::error::Could not find the bundled libraries in the AppImage"
+            exit 1
+          fi
+          found=$(find squashfs-root -name 'libwayland-client.so*')
+          if [ -n "$found" ]; then
+            echo "::error::AppImage bundles libwayland-client: $found"
+            exit 1
+          fi
 
       - name: Upload artifacts (macOS)
         if: matrix.platform == 'macos-latest'
